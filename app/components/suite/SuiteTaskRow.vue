@@ -47,7 +47,7 @@ const labels: Record<string,string> = { inbox:'收集箱',todo:'待办',in_progr
   <button type="button" class="suite-task-delete" :aria-label="`删除 ${task.title}`" @click="ui.askDeleteTask(task.id)">删除</button></template>
 </article></template>
 <style scoped>
-.suite-task-title .task-meta{display:flex;align-items:baseline;gap:6px;min-width:0}
+.suite-task-title .task-meta{display:flex;align-items:baseline;gap:6px;min-width:0;margin:0}
 .suite-task-title .task-meta-text{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .overdue-label{flex:none;color:#b42332;font-weight:650}
 .suite-task-delete{flex-shrink:0;padding:6px 8px;border:1px solid #efc8cc;border-radius:6px;background:#fff8f8;color:#bd3847;font:inherit;font-size:12px;cursor:pointer}
