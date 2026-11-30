@@ -86,6 +86,40 @@ describe('Today saved ordering and terminal states', () => {
 })
 
 describe('Today local clock', () => {
+  it('marks only active tasks past their due date in focus, compact and agenda rows', async () => {
+    const past = '2026-10-27'
+    const items = [
+      task(0, { isFocus: true, status: 'in_progress', dueDate: past }),
+      task(1, { status: 'waiting', dueDate: past }),
+      task(2, { dueDate: '2026-10-28', dueTime: '08:00' }),
+      task(3, { dueDate: '2026-10-29' }),
+      task(4, { dueDate: null, completionDate: past }),
+      task(5, { status: 'done', dueDate: past }),
+      task(6, { status: 'cancelled', dueDate: past }),
+    ]
+    const w = await mountToday(items)
+    const row = (i: number) => w.get(`[data-task-id="${items[i]!.id}"]`)
+    expect(row(0).get('small').text()).toContain('逾期')
+    expect(row(0).get('.suite-status').text()).toBe('进行中')
+    expect(row(1).get('small').text()).toContain('逾期')
+    await w.get('.view-tabs button:nth-child(2)').trigger('click')
+    for (const i of [0, 1]) expect(row(i).text()).toContain('逾期')
+    for (const i of [2, 3, 4, 5, 6]) expect(row(i).text()).not.toContain('逾期')
+    await injected.workspace!.updateTask(items[0]!.id, { dueDate: '2026-10-30' })
+    await injected.workspace!.setTaskCompleted(items[1]!.id, true)
+    await nextTick()
+    for (const i of [0, 1]) expect(row(i).text()).not.toContain('逾期')
+  })
+
+  it('shows overdue from local midnight without a reload or a task write', async () => {
+    const w = await mountToday([task(0, { dueDate: '2026-10-28' })])
+    const snapshot = localStorage.getItem('personal-ai-workspace:v1')
+    expect(w.get('[data-task-row]').text()).not.toContain('逾期')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(w.get('[data-task-row] small').text()).toContain('逾期')
+    expect(localStorage.getItem('personal-ai-workspace:v1')).toBe(snapshot)
+  })
+
   it('updates heading, agenda, daily overview and quick-add date across local midnight', async () => {
     const tomorrow = task(0, { title: '翌日任务', dueDate: '2026-10-29' })
     const wrapper = await mountToday([tomorrow])

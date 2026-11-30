@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import type { Task } from '#shared/workspace'
+import { isTaskActive, type Task } from '#shared/workspace'
 import { computed, ref } from 'vue'
-const props = defineProps<{ task: Task, compact?: boolean, focus?: boolean, allowFocusToggle?: boolean }>()
+const props = defineProps<{ task: Task, compact?: boolean, focus?: boolean, allowFocusToggle?: boolean, today?: string }>()
 const workspace = useWorkspace(); const ui = useWorkspaceUi()
 const actions = ref<HTMLDetailsElement|null>(null)
 const savingFocus = ref(false)
-const metadata = computed(() => [workspace.projects.value.find(p=>p.id===props.task.projectId)?.name, [props.task.dueDate,props.task.dueDate?props.task.dueTime:null].filter(Boolean).join(' ')].filter(Boolean).join(' · '))
+const metadata = computed(() => {
+  const project = workspace.projects.value.find(p => p.id === props.task.projectId)?.name
+  const due = [props.task.dueDate, props.task.dueDate && props.task.dueTime].filter(Boolean).join(' ')
+  return [project || (props.compact ? '' : '无项目'), due || (props.compact ? '' : '未安排日期')].filter(Boolean).join(' · ')
+})
+const overdue = computed(() => !!props.today && !!props.task.dueDate && props.task.dueDate < props.today && isTaskActive(props.task))
 function closeActions(returnFocus=false){if(actions.value){actions.value.open=false;if(returnFocus)actions.value.querySelector('summary')?.focus()}}
 async function toggleFocus() {
   if (!props.allowFocusToggle || savingFocus.value) return
@@ -23,7 +28,12 @@ const labels: Record<string,string> = { inbox:'收集箱',todo:'待办',in_progr
 </script>
 <template><article class="suite-task-row" :data-task-id="task.id" :data-priority="task.priority ?? 'none'" :class="{ 'is-active': task.isFocus || task.status === 'in_progress', 'is-done': !!task.completedAt, 'is-compact':compact, 'is-focus-card':focus }" data-task-row>
   <button class="suite-check" :class="{ checked: !!task.completedAt }" :aria-label="`${task.completedAt ? '恢复' : '完成'} ${task.title}`" @click="workspace.setTaskCompleted(task.id,!task.completedAt)"><UIcon v-if="task.completedAt" name="i-lucide-check" /></button>
-  <button class="suite-task-title" :title="[task.title,metadata].filter(Boolean).join('\n')" @click="ui.openEditTask(task.id)"><strong>{{ task.title }}</strong><template v-if="compact"><small v-if="metadata" :title="metadata">{{metadata}}</small></template><small v-else>{{ workspace.projects.value.find(p => p.id === task.projectId)?.name ?? '无项目' }} <span>·</span> {{ task.dueDate ?? '未安排日期' }} {{ task.dueTime }}</small></button>
+  <button class="suite-task-title" :title="[task.title,metadata].filter(Boolean).join('\n')" @click="ui.openEditTask(task.id)">
+    <strong>{{ task.title }}</strong>
+    <small v-if="metadata" class="task-meta" :title="metadata">
+      <span class="task-meta-text">{{ metadata }}</span><b v-if="overdue" class="overdue-label">逾期</b>
+    </small>
+  </button>
   <span v-if="!compact" class="suite-status" :class="task.status">{{ labels[task.status] }}</span><span class="task-priority-label" :aria-label="`优先级：${task.priority==='high'?'高':task.priority==='medium'?'中':task.priority==='low'?'低':'无'}`">{{task.priority==='high'?'高':task.priority==='medium'?'中':task.priority==='low'?'低':'无'}}</span>
   <details v-if="compact || focus || allowFocusToggle" ref="actions" class="task-disclosure" @keydown.esc.prevent.stop="closeActions(true)" @focusout="event=>{if(!actions?.contains(event.relatedTarget as Node))closeActions()}">
     <summary :aria-label="`更多操作 ${task.title}`" title="更多操作"><UIcon name="i-lucide-ellipsis-vertical" /></summary>
@@ -37,6 +47,9 @@ const labels: Record<string,string> = { inbox:'收集箱',todo:'待办',in_progr
   <button type="button" class="suite-task-delete" :aria-label="`删除 ${task.title}`" @click="ui.askDeleteTask(task.id)">删除</button></template>
 </article></template>
 <style scoped>
+.suite-task-title .task-meta{display:flex;align-items:baseline;gap:6px;min-width:0}
+.suite-task-title .task-meta-text{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.overdue-label{flex:none;color:#b42332;font-weight:650}
 .suite-task-delete{flex-shrink:0;padding:6px 8px;border:1px solid #efc8cc;border-radius:6px;background:#fff8f8;color:#bd3847;font:inherit;font-size:12px;cursor:pointer}
 .suite-task-delete:hover{background:#ffe8eb}
 .suite-task-row[data-priority]{border-left:4px solid var(--priority-color);background:var(--priority-bg)}

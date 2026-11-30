@@ -52,13 +52,13 @@ watch(collapsed,value=>{try{localStorage.setItem(groupStorageKey,JSON.stringify(
     </header>
     <div :id="`today-group-${section.key}`" :hidden="collapsed[section.key]">
       <div v-if="!collapsed[section.key]" class="suite-list" :class="{'today-compact-grid':section.key!=='next'}">
-        <SuiteTaskRow v-for="task in section.tasks" :key="task.id" :task="task" :compact="section.key!=='next'" :focus="section.key==='next'" :allow-focus-toggle="isTaskActive(task)" />
+        <SuiteTaskRow v-for="task in section.tasks" :key="task.id" :task="task" :today="today" :compact="section.key!=='next'" :focus="section.key==='next'" :allow-focus-toggle="isTaskActive(task)" />
         <p v-if="!section.tasks.length" class="suite-empty">暂无任务。</p>
       </div>
     </div>
   </section>
 </template>
-<div v-else data-agenda-view><section v-for="group in agenda" :key="group.date" class="suite-section"><h2>{{group.label}}</h2><SuiteTaskRow v-for="task in group.tasks" :key="task.id" :task="task" :allow-focus-toggle="isTaskActive(task)" class="agenda-task" /></section><p v-if="!agenda.length" class="suite-empty">没有匹配的任务。</p></div>
+<div v-else data-agenda-view><section v-for="group in agenda" :key="group.date" class="suite-section"><h2>{{group.label}}</h2><SuiteTaskRow v-for="task in group.tasks" :key="task.id" :task="task" :today="today" :allow-focus-toggle="isTaskActive(task)" class="agenda-task" /></section><p v-if="!agenda.length" class="suite-empty">没有匹配的任务。</p></div>
 <TodayOverview :today="today" />
 <UpcomingMilestones v-if="!filteredView" :document="workspace.document.value" :now="now" />
 </div></main>
