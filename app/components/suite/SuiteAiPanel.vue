@@ -28,6 +28,7 @@ const status=ref<MiniMaxStatus|null>(null)
 const images=ref<TaskAttachment[]>([]), imageInput=ref<HTMLInputElement|null>(null)
 const imageBusy=ref(false)
 const pending=computed(()=>chat.pending.value)
+const briefModel=computed(()=>{const t=target.value;return t.kind==='minimax'?t.modelId:providers.value.find(p=>p.id===t.profileId)?.name})
 const ready=computed(()=>!loading.value && (target.value.kind==='custom'
   ? customTargetInfo(target.value.profileId,providers.value).ready
   : Boolean(status.value?.available && status.value.configured && status.value.region)))
@@ -99,10 +100,12 @@ async function generate(mode:'plan'|'message'='plan'){
   if(sent){if(prompt.value===submitted)prompt.value='';images.value=[]}
 }
 async function generateBrief(){error.value='';if(ready.value&&!imageBusy.value)await chat.generateBrief(target.value)}
+async function retryBrief(id:string){error.value='';if(ready.value&&!imageBusy.value)await chat.retryBrief(id,target.value)}
+async function allowBrief(){error.value='';if(ready.value&&!imageBusy.value)await chat.allowBrief(target.value)}
 </script>
 <template>
   <section class="suite-ai chat-first-panel" data-minimax-panel @paste="pasteImage">
-    <AgentConversation :show-error="false" :title="inbox?'AI 整理助手':'AI 助手'">
+    <AgentConversation :show-error="false" :title="inbox?'AI 整理助手':'AI 助手'" :brief-enabled="ready && !imageBusy" :brief-model="briefModel" @retry-brief="retryBrief" @allow-brief="allowBrief">
       <template #shortcuts>
         <div class="chat-shortcuts">
           <span v-if="loading" role="status">正在读取本机配置…</span>

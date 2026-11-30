@@ -2,6 +2,8 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import SuiteHeader from '../components/suite/SuiteHeader.vue'
 import VoiceInputButton from '../components/workspace/VoiceInputButton.vue'
+import TaskDuplicateNotice from '../components/workspace/TaskDuplicateNotice.vue'
+import { useQuickTaskCapture } from '../composables/useQuickTaskCapture'
 import type { Task, TaskGroup } from '#shared/workspace'
 import DashboardTopbar from '../components/dashboard/DashboardTopbar.vue'
 import EmptyDashboardState from '../components/dashboard/EmptyDashboardState.vue'
@@ -23,10 +25,6 @@ const selectedTaskIds = ref<string[]>([])
 const aiSelectedIds = useState<string[]>('suite-inbox-selection',()=>[])
 watch(selectedTaskIds, ids=>{aiSelectedIds.value=[...ids]}, {deep:true})
 onBeforeUnmount(()=>{aiSelectedIds.value=[]})
-const capture = ref('')
-const capturing = ref(false)
-const captureError = ref('')
-async function captureTask(){if(!capture.value.trim()||capturing.value)return;capturing.value=true;captureError.value='';try{await workspace.createTask({title:capture.value.trim(),description:'',projectId:inboxProject.value?.id??null,priority:null,dueDate:null,dueTime:null,isFocus:false,status:'inbox',importance:'normal',estimatedMinutes:null,reminderAt:null,milestoneId:null});capture.value=''}catch(e){captureError.value=e instanceof Error?e.message:'记录失败'}finally{capturing.value=false}}
 const bulkDeleteOpen = ref(false)
 const bulkDeleting = ref(false)
 const bulkDeleteError = ref('')
@@ -42,6 +40,9 @@ function organizeTask(taskId: string) {
 
 const inboxProject = computed(() =>
   workspace.projects.value.find(project => project.name === '收集箱') ?? null,
+)
+const { title: capture, saving: capturing, error: captureError, save: captureTask, warning, openExisting } = useQuickTaskCapture(
+  () => inboxProject.value?.id ?? null, () => ({ status: 'inbox', dueDate: null }),
 )
 
 const inboxTasks = computed(() => workspace.tasks.value.filter(task =>
@@ -216,7 +217,8 @@ async function moveWithinGroup(task: Task, direction: -1 | 1) {
         </div>
       </section>
 
-      <section class="suite-capture"><form @submit.prevent="captureTask"><input v-model="capture" aria-label="快速记录收集箱" placeholder="快速记录，例如：下周跟进供应商报价" maxlength="160"><VoiceInputButton @transcript="text=>capture=[capture,text].filter(Boolean).join(' ')" /><button :disabled="capturing||!capture.trim()" aria-label="保存记录"><UIcon name="i-lucide-arrow-up" /></button></form><div><button @click="ui.openDataImport"><UIcon name="i-lucide-file-text" />导入 Word</button><button @click="ui.openDataImport"><UIcon name="i-lucide-table" />导入 Excel</button><button @click="ui.openNewTask(inboxProject?.id??null)">详细新建</button></div><p v-if="captureError" role="alert">{{captureError}}</p></section>
+      <section class="suite-capture"><form @submit.prevent="captureTask()"><input v-model="capture" :disabled="capturing" aria-label="快速记录收集箱" placeholder="快速记录，例如：下周跟进供应商报价" maxlength="160"><VoiceInputButton @transcript="text=>capture=[capture,text].filter(Boolean).join(' ')" /><button :disabled="capturing||!capture.trim()" aria-label="保存记录"><UIcon name="i-lucide-arrow-up" /></button></form><div><button @click="ui.openDataImport"><UIcon name="i-lucide-file-text" />导入 Word</button><button @click="ui.openDataImport"><UIcon name="i-lucide-table" />导入 Excel</button><button @click="ui.openNewTask(inboxProject?.id??null)">详细新建</button></div><p v-if="captureError" role="alert">{{captureError}}</p></section>
+      <TaskDuplicateNotice v-if="warning" :task="warning" :disabled="capturing" @open="openExisting" @confirm="captureTask(true)" />
       <section class="dashboard-metric-grid" aria-label="收集箱概览">
         <MetricCard
           data-metric="unorganized"

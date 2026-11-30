@@ -113,6 +113,8 @@ enum AiModelTarget {
 pub struct AiBriefRequest {
     context: WorkspaceContext,
     target: AiModelTarget,
+    #[serde(default)]
+    connection_guard: Option<ConnectionGuard>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +143,17 @@ enum ConversationRole { User, Assistant }
 #[cfg(test)]
 mod conversation_contract_tests {
     use super::*;
+    #[test]
+    fn brief_accepts_a_connection_guard_but_never_chat_history() {
+        let mut value = request(serde_json::json!([]));
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("question");
+        fields.remove("history");
+        fields.insert("connectionGuard".into(), serde_json::json!({"kind":"minimax","region":"cn","revision":"synthetic"}));
+        assert!(serde_json::from_value::<AiBriefRequest>(value.clone()).is_ok());
+        value["history"] = serde_json::json!([{"role":"user","text":"private"}]);
+        assert!(serde_json::from_value::<AiBriefRequest>(value).is_err());
+    }
     #[test]
     fn history_guard_rejects_changed_region_or_credential_revision() {
         assert!(validate_minimax_guard("old", "cn", "new", "cn").is_err());
@@ -473,6 +486,7 @@ pub async fn ai_generate_brief(
     let (content, usage, model) = complete_for_target(
         &store,
         request.target,
+        request.connection_guard.as_ref(),
         brief_system_prompt(),
         user,
     )
@@ -488,12 +502,7 @@ pub async fn ai_ask(
     if (!request.history.is_empty() || request.pending_plan.is_some()) && request.connection_guard.is_none() {
         return Err("发送聊天历史前需要重新确认模型连接。".to_string());
     }
-    let custom_guard = match (&request.target, &request.connection_guard) {
-        (AiModelTarget::Custom { .. }, Some(ConnectionGuard::Custom { base_url, model_id, credential_generation, updated_at })) =>
-            Some(model_provider::InferenceGuard { base_url: base_url.clone(), model_id: model_id.clone(), credential_generation: *credential_generation, updated_at: updated_at.clone() }),
-        (AiModelTarget::Minimax { .. }, Some(ConnectionGuard::Minimax { .. })) | (_, None) => None,
-        _ => return Err("模型连接类型已变化，请重新确认。".to_string()),
-    };
+    let custom_guard = custom_guard_for_target(&request.target, request.connection_guard.as_ref())?;
     validate_context(&request.context)?;
     let question = validate_question(&request.question)?;
     let mut user = conversation_user_prompt(&request.context, question, &request.history, request.pending_plan.as_ref())?;
@@ -503,14 +512,7 @@ pub async fn ai_ask(
     answer_for_target_with(
         &request.context, user, request.target, &request.images,
         |profile_id| model_provider::resolve_provider_for_inference_guarded(&store, profile_id, custom_guard.as_ref()),
-        || {
-            let _lock = CONNECTION_LOCK.lock().map_err(|_| "模型连接锁不可用".to_string())?;
-            if let Some(ConnectionGuard::Minimax { revision, region }) = &request.connection_guard {
-                let current_region = region_store::read()?.unwrap_or_default();
-                validate_minimax_guard(revision, region, &connection_revision(), &current_region)?;
-            }
-            resolve_minimax_connection()
-        },
+        || resolve_minimax_guarded(request.connection_guard.as_ref()),
         |connection, system, user, model, images| call_minimax_with_images(connection, system, user, 1800, model, images),
         |provider, system, user| call_custom_completion_with_images(provider, system, user, &request.images),
     ).await
@@ -613,18 +615,40 @@ fn target_repair_eligible(content: &str, context: &WorkspaceContext, label: &str
     normalize_agent_actions_with_target_policy(raw.actions, context, true).is_ok()
 }
 
+fn custom_guard_for_target(target: &AiModelTarget, guard: Option<&ConnectionGuard>) -> Result<Option<model_provider::InferenceGuard>, String> {
+    match (target, guard) {
+        (AiModelTarget::Custom { .. }, Some(ConnectionGuard::Custom { base_url, model_id, credential_generation, updated_at })) =>
+            Ok(Some(model_provider::InferenceGuard { base_url: base_url.clone(), model_id: model_id.clone(), credential_generation: *credential_generation, updated_at: updated_at.clone() })),
+        (AiModelTarget::Minimax { .. }, Some(ConnectionGuard::Minimax { .. })) | (_, None) => Ok(None),
+        _ => Err("模型连接类型已变化，请重新确认。".to_string()),
+    }
+}
+
+fn resolve_minimax_guarded(guard: Option<&ConnectionGuard>) -> Result<MiniMaxConnection, String> {
+    let _lock = CONNECTION_LOCK.lock().map_err(|_| "模型连接锁不可用".to_string())?;
+    if let Some(ConnectionGuard::Minimax { revision, region }) = guard {
+        let current_region = region_store::read()?.unwrap_or_default();
+        validate_minimax_guard(revision, region, &connection_revision(), &current_region)?;
+    }
+    resolve_minimax_connection()
+}
+
 async fn complete_for_target(
     store: &Mutex<model_provider::ModelProviderStore>,
     target: AiModelTarget,
+    guard: Option<&ConnectionGuard>,
     system: String,
     user: String,
 ) -> Result<(String, Option<Usage>, String), String> {
+    let custom_guard = custom_guard_for_target(&target, guard)?;
     complete_for_target_with(
         target,
         system,
         user,
-        |profile_id| model_provider::resolve_provider_for_inference(store, profile_id),
-        |system, user, model| call_minimax(system, user, 1800, model),
+        |profile_id| model_provider::resolve_provider_for_inference_guarded(store, profile_id, custom_guard.as_ref()),
+        |system, user, model| async move {
+            call_minimax_with_images(resolve_minimax_guarded(guard)?, system, user, 1800, model, Vec::new()).await
+        },
         call_custom_completion,
     )
     .await

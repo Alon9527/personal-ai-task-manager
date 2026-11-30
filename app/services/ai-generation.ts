@@ -129,12 +129,12 @@ export function createAiGeneration(readDocument: () => Promise<WorkspaceDocument
     })
   }
 
-  function brief(targetInput: AiModelTarget) {
+  function brief(targetInput: AiModelTarget, guard?: ConversationRequest['connectionGuard']) {
     return run('brief', async current => {
       const target = aiModelTargetSchema.parse(targetInput)
       const document = await snapshot()
       if (!current()) return null
-      return generateAiBrief(buildMiniMaxWorkspaceContext(document), target)
+      return generateAiBrief(buildMiniMaxWorkspaceContext(document), target, guard)
     })
   }
 

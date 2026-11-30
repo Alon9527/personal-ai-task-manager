@@ -10,10 +10,13 @@ import { addTaskAttachments, isPreviewableTaskImage, isStoredTaskAttachment, res
 import { clipboardImages } from '../../services/clipboard-images'
 import TaskDateInput from './TaskDateInput.vue'
 import { normalizeTaskDateInput } from '../../utils/task-date-input'
+import TaskDuplicateNotice from './TaskDuplicateNotice.vue'
+import { TASK_LIST_NOT_READY, useTaskDuplicateCheck } from '../../composables/useTaskDuplicateCheck'
 
 const props = withDefaults(defineProps<{
   open: boolean
   task: Task | null
+  tasks?: Task[] | null
   projects: Project[]
   milestones?: Milestone[]
   defaultProjectId?: string | null
@@ -32,6 +35,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   save: [input: CreateTaskInput]
+  openExisting: [task: Task]
   delete: [id: string]
   close: []
 }>()
@@ -55,6 +59,8 @@ const formSchema = z.object({
 })
 
 const form = reactive(defaultForm())
+const duplicate = useTaskDuplicateCheck(() => props.tasks ?? [], () => form.title, () => form.projectId || null)
+const duplicateWarning = duplicate.warning
 const formId = useId()
 let attachmentGeneration = 0
 const validationError = ref<string | null>(null)
@@ -99,6 +105,7 @@ watch(
     // A save failure or same-task refresh must leave the user's draft intact.
     if (initializedEditor?.every((value, index) => value === editor[index])) return
     initializedEditor = editor
+    duplicate.reset()
     attachmentGeneration++
     attachmentBusy.value = false
     Object.assign(form, defaultForm(props.task))
@@ -138,7 +145,11 @@ function defaultForm(task: Task | null = null) {
   }
 }
 
-function submit() {
+function openDuplicate() {
+  if (!props.saving && !attachmentBusy.value) duplicate.openExisting(task => emit('openExisting', task))
+}
+
+function submit(createAnyway = false) {
   if (attachmentBusy.value || props.saving) return
   form.startDate = normalizeTaskDateInput(form.startDate)
   form.dueDate = normalizeTaskDateInput(form.dueDate)
@@ -161,6 +172,8 @@ function submit() {
     validationError.value = '截止日期不能早于开始日期'
     return
   }
+  if (!props.task && props.tasks === null) { validationError.value = TASK_LIST_NOT_READY; return }
+  if (!props.task && !duplicate.check(createAnyway)) return
   emit('save', {
     title: result.data.title,
     description: result.data.description,
@@ -276,7 +289,8 @@ function toLocalDateTimeInput(value: string | null) {
         </header>
 
         <p v-if="saveError" role="alert" class="task-save-error">{{ saveError }}</p>
-        <form :id="formId" v-if="embedded" :inert="saving || undefined" class="suite-compact-form" @submit.prevent="submit">
+        <TaskDuplicateNotice v-if="duplicateWarning" :task="duplicateWarning" :disabled="saving || attachmentBusy" @open="openDuplicate" @confirm="submit(true)" />
+        <form :id="formId" v-if="embedded" :inert="saving || undefined" class="suite-compact-form" @submit.prevent="submit()">
           <label class="form-field"><span>任务标题</span><input v-model="form.title" name="title" placeholder="要推进什么？"></label>
           <fieldset class="task-status-field"><legend>状态</legend><div class="task-status-options" role="radiogroup" aria-label="任务状态"><label v-for="option in taskStatusOptions.filter(o=>!['inbox','cancelled'].includes(o.value))" :key="option.value" :class="{selected:form.status===option.value}"><input v-model="form.status" type="radio" name="status-choice" :value="option.value"><span>{{option.label}}</span></label></div></fieldset>
           <fieldset class="task-status-field"><legend>重要性</legend><div class="task-status-options" role="radiogroup" aria-label="重要性"><label :class="{selected:form.importance==='normal'}"><input v-model="form.importance" type="radio" value="normal"><span>普通</span></label><label :class="{selected:form.importance==='important'}"><input v-model="form.importance" type="radio" value="important"><span>重要</span></label></div></fieldset>
@@ -287,7 +301,7 @@ function toLocalDateTimeInput(value: string | null) {
           <details class="suite-editor-more"><summary>项目、里程碑与更多选项</summary><label class="form-field"><span>项目</span><select v-model="form.projectId"><option value="">无项目</option><option v-for="p in projects" :key="p.id" :value="p.id">{{p.name}}</option></select></label><label class="form-field"><span>里程碑</span><select v-model="form.milestoneId"><option value="">无里程碑</option><option v-for="m in filteredMilestones" :key="m.id" :value="m.id">{{m.title}}</option></select></label><label class="form-field"><span>优先级</span><select v-model="form.priority"><option value="">未设置</option><option value="high">高</option><option value="medium">中</option><option value="low">低</option></select></label></details>
           <p v-if="validationError" role="alert" class="inline-error">{{validationError}}</p>
         </form>
-        <form :id="formId" v-else :inert="saving || undefined" @submit.prevent="submit">
+        <form :id="formId" v-else :inert="saving || undefined" @submit.prevent="submit()">
           <label class="form-field form-field-wide">
             <span>任务标题</span>
             <input v-model="form.title" name="title" autofocus placeholder="要推进什么？">

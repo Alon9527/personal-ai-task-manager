@@ -61,6 +61,14 @@ describe('provider-neutral AI routing', () => {
     expect(JSON.stringify(invoke.mock.calls)).not.toContain('baseUrl')
     expect(JSON.stringify(invoke.mock.calls)).not.toContain('apiKey')
   })
+  it('binds a guarded read-only brief to its confirmed connection without adding a chat payload', async () => {
+    invoke.mockResolvedValue({focus:'今日焦点',progress:[],suggestion:null,sources:[],model:'test',generatedAt:context.generatedAt,usage:null})
+    const {generateAiBrief}=await import('../../app/services/minimax')
+    const target={kind:'minimax' as const,modelId:'MiniMax-M3' as const}
+    const guard={kind:'minimax' as const,revision:'expected-revision',region:'cn' as const}
+    await generateAiBrief(context,target,guard)
+    expect(invoke).toHaveBeenCalledWith('ai_generate_brief',{request:{context,target,connectionGuard:guard}})
+  })
 
   it('rejects untrusted target fields before invoke', async () => {
     const { generateAiBrief } = await import('../../app/services/minimax')

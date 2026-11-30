@@ -3,9 +3,13 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useAgentConversation } from '../../composables/useAgentConversation'
 import { actionLabel, actionChanges } from '../../services/agent-action-display'
 import type { AgentAction } from '../../services/agent-plan-schema'
-import { conversationHistory } from '../../services/agent-conversation'
-withDefaults(defineProps<{ showError?: boolean, title?: string }>(), { showError: true, title: 'AI 助手' })
+import { conversationHistory, isFailedBrief } from '../../services/agent-conversation'
+import BriefModelConsent from './BriefModelConsent.vue'
+const props = withDefaults(defineProps<{ showError?: boolean, title?: string, briefEnabled?: boolean, briefModel?: string }>(), { showError: true, title: 'AI 助手' })
+const emit = defineEmits<{ retryBrief: [id: string], allowBrief: [] }>()
 const chat = useAgentConversation()
+const briefDisabled = computed(() => !props.briefEnabled || chat.busy.value || chat.plan.executing.value)
+const briefConsent = computed(() => chat.consent.value?.kind === 'brief' ? chat.consent.value : null)
 const workspace = useWorkspace()
 const router = useRouter()
 let navigating = false
@@ -45,7 +49,11 @@ onMounted(() => { chat.load(); void nextTick(() => { latest(); chat.displayed() 
         <strong>{{ message.role === 'user' ? '你' : message.role === 'assistant' ? 'AI' : '执行结果' }}</strong><p>{{ message.text }}</p>
         <footer v-if="message.imageCount">本轮附图 {{ message.imageCount }} 张；旧图片不会自动重发，需要时请重新添加。</footer>
         <small v-if="message.status === 'pending'">正在等待回复…</small>
-        <small v-if="message.status === 'failed'" role="alert">{{ message.error }}（原问题保留，再次发送可重试）</small>
+        <template v-if="message.status === 'failed'">
+          <small role="alert">{{ message.error }}<template v-if="!isFailedBrief(message)">{{ message.text === '生成今日简报' ? '（如需只读简报，请用上方「生成今日简报」。）' : '（原问题保留，可手动再次发送）' }}</template></small>
+          <div v-if="isFailedBrief(message)"><button type="button" data-retry-brief :disabled="briefDisabled || briefConsent?.messageId === message.id" @click="emit('retryBrief', message.id)">重试简报</button></div>
+          <BriefModelConsent v-if="briefConsent?.messageId === message.id" :model="briefModel" :disabled="briefDisabled" @allow="emit('allowBrief')" @cancel="chat.dismissConsent" />
+        </template>
         <footer v-if="message.model">{{ message.model }} · 引用 {{ message.sourceCount ?? 0 }} 条任务 <span v-if="message.tokens">· {{ message.tokens }} tokens</span></footer>
         <details v-if="message.brief?.sources.length"><summary>引用 {{ message.brief.sources.length }} 条真实任务</summary><p v-for="source in message.brief.sources" :key="source.taskId">{{ source.title }}<span v-if="source.projectName"> · {{ source.projectName }}</span></p></details>
         <div v-if="message.brief?.suggestion && !ignoredSuggestions.includes(message.id) && !suggestionUsed(message.id)" class="brief-chat-actions"><button type="button" data-create-suggestion-plan :disabled="chat.busy.value || chat.plan.executing.value" @click="chat.suggestBrief(message.id)">生成建议计划</button><button type="button" data-ignore-suggestion @click="ignoredSuggestions.push(message.id)">暂不处理</button></div>
@@ -54,7 +62,8 @@ onMounted(() => { chat.load(); void nextTick(() => { latest(); chat.displayed() 
     <button v-if="newMessages" type="button" @click="latest">有新消息 · 跳到最新</button>
     <small v-if="omittedMessages > 0">较早的 {{ omittedMessages }} 条仍可回看，但未发送给模型；需要时请重述。</small>
     <p v-if="chat.log.error.value" role="alert" class="chat-error">{{ chat.log.error.value }}</p>
-    <div v-if="chat.consent.value" class="chat-notice"><p>模型或连接已变化，将发送这段对话最近的文字历史（不含旧图片）。</p><button type="button" @click="chat.allowHistory">允许发送历史</button><button type="button" @click="resetting = true">改用新对话</button></div>
+    <BriefModelConsent v-if="briefConsent && !briefConsent.messageId" :model="briefModel" :disabled="briefDisabled" @allow="emit('allowBrief')" @cancel="chat.dismissConsent" />
+    <div v-else-if="chat.consent.value?.kind === 'history'" class="chat-notice"><p>模型或连接已变化，将发送这段对话最近的文字历史（不含旧图片）。</p><button type="button" @click="chat.allowHistory">允许发送历史</button><button type="button" @click="chat.dismissConsent(); resetting = true">改用新对话</button></div>
     <section v-if="visiblePlan" class="chat-plan agent-plan-proposal" data-chat-plan data-agent-plan-proposal>
       <strong>{{ candidate ? '候选修改 · 尚未采用' : '当前待确认方案' }}</strong>
       <p>{{ visiblePlan.actions.length }} 项操作 · 已选 {{ visiblePlan.actions.filter(a => a.selected).length }} 项 · 预计 {{ visiblePlan.validation.estimatedMinutes }} 分钟</p>

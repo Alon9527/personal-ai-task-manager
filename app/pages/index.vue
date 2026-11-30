@@ -6,6 +6,8 @@ import UpcomingMilestones from '../components/dashboard/UpcomingMilestones.vue'
 import ProjectProgressPanel from '../components/projects/ProjectProgressPanel.vue'
 import TaskActionsMenu from '../components/workspace/TaskActionsMenu.vue'
 import VoiceInputButton from '../components/workspace/VoiceInputButton.vue'
+import TaskDuplicateNotice from '../components/workspace/TaskDuplicateNotice.vue'
+import { useQuickTaskCapture } from '../composables/useQuickTaskCapture'
 import TodayOverview from '../components/dashboard/TodayOverview.vue'
 import SuiteToday from '../components/suite/SuiteToday.vue'
 import {
@@ -15,6 +17,7 @@ import {
   formatTodayHeading,
   getCurrentQuarter,
   getTodayDateInput,
+  isTodayFocusTask,
 } from '../utils/today-view'
 import type { TodayPriorityFilter, TodaySort, TodayStatusFilter } from '../utils/today-view'
 
@@ -23,7 +26,6 @@ const ui = useWorkspaceUi()
 const route = useRoute()
 const router = useRouter()
 const now = ref(new Date())
-const quickTask = ref('')
 const openMenuId = ref<string | null>(null)
 const showFilters = ref(false)
 const filterQuery = ref('')
@@ -40,6 +42,11 @@ const todayHeading = computed(() => formatTodayHeading(now.value))
 const currentQuarter = computed(() => getCurrentQuarter(now.value))
 const quarterMetrics = computed(() => deriveQuarterMetrics(workspace.document.value, currentQuarter.value, now.value))
 const selectedProjectId = computed(() => typeof route.query.project === 'string' ? route.query.project : null)
+const inboxId = computed(() => workspace.projects.value.find(project => project.name === '收集箱')?.id)
+const { title: quickTask, saving: adding, error: addError, save: addTask, warning, openExisting } = useQuickTaskCapture(
+  () => selectedProjectId.value ?? inboxId.value ?? null,
+  () => ({ status: selectedProjectId.value === inboxId.value ? 'inbox' : 'todo', dueDate: todayDate.value }),
+)
 const selectedProject = computed(() => workspace.projects.value.find(project => project.id === selectedProjectId.value) ?? null)
 const filteredTasks = computed(() => filterAndSortTasks(workspace.tasks.value, {
   query: filterQuery.value,
@@ -56,7 +63,7 @@ const groups = computed(() => [
   { key: 'completed' as const, title: '已完成', hint: '', tasks: lanes.value.completedTasks },
 ])
 const visibleMetrics = computed(() => ({
-  focus: Number(Boolean(nowTask.value)) + lanes.value.nextTasks.length + lanes.value.laterTodayTasks.length,
+  focus: filteredTasks.value.filter(isTodayFocusTask).length,
   active: Number(Boolean(nowTask.value)) + lanes.value.nextTasks.length + lanes.value.laterTodayTasks.length + lanes.value.backlogTasks.length,
   completed: lanes.value.completedTasks.length,
 }))
@@ -110,27 +117,6 @@ function estimateLabel(task: Task) {
   return task.estimatedMinutes >= 60 && task.estimatedMinutes % 60 === 0
     ? `${task.estimatedMinutes / 60} 小时`
     : `${task.estimatedMinutes} 分钟`
-}
-
-async function addTask() {
-  const title = quickTask.value.trim()
-  if (!title) return
-  const inbox = workspace.projects.value.find(project => project.name === '收集箱')
-  await workspace.createTask({
-    title,
-    description: '',
-    projectId: selectedProjectId.value ?? inbox?.id ?? null,
-    priority: null,
-    dueDate: todayDate.value,
-    dueTime: null,
-    isFocus: false,
-    status: selectedProjectId.value === inbox?.id ? 'inbox' : 'todo',
-    importance: 'normal',
-    estimatedMinutes: null,
-    reminderAt: null,
-    milestoneId: null,
-  })
-  quickTask.value = ''
 }
 
 function appendQuickTaskVoice(text: string) {
@@ -258,12 +244,14 @@ async function clearFilters() {
               <div v-else class="empty-state"><span>{{ activeFilterCount ? '没有符合当前筛选条件的任务' : group.key === 'completed' ? '还没有完成记录' : '这个分组现在是空的' }}</span><button v-if="group.key !== 'completed' && !activeFilterCount" @click="ui.openNewTask(selectedProjectId)">添加一项任务</button></div>
             </template>
           </section>
-          <form data-quick-add class="quick-add" @submit.prevent="addTask">
+          <form data-quick-add class="quick-add" @submit.prevent="addTask()">
             <UIcon name="i-lucide-plus" />
-            <input v-model="quickTask" aria-label="快速添加任务" :placeholder="selectedProject ? `添加到 ${selectedProject.name}，按 Enter 保存…` : '快速添加任务，按 Enter 保存…'">
+            <input v-model="quickTask" :disabled="adding" aria-label="快速添加任务" :placeholder="selectedProject ? `添加到 ${selectedProject.name}，按 Enter 保存…` : '快速添加任务，按 Enter 保存…'">
             <VoiceInputButton @transcript="appendQuickTaskVoice" />
             <kbd>Enter</kbd>
           </form>
+          <p v-if="addError" role="alert">{{ addError }}</p>
+          <TaskDuplicateNotice v-if="warning" :task="warning" :disabled="adding" @open="openExisting" @confirm="addTask(true)" />
         </template>
 
         <section v-else class="agenda-view" data-agenda-view>

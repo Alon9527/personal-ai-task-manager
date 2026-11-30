@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import type { WorkspaceDocument } from '#shared/workspace'
 import type { createAgentPlanController } from '../composables/useAgentPlan'
-import { createAgentConversation, conversationHistory, isExplicitConfirmation, planContentRevision } from './agent-conversation'
+import { createAgentConversation, conversationHistory, isExplicitConfirmation, isFailedBrief, planContentRevision } from './agent-conversation'
 import { aiErrorMessage, buildAiPlanDraft, createAiGeneration, isPendingAiPlan, saveAiProposal } from './ai-generation'
 import type { AiModelTarget } from './ai-model-target'
 import type { ConversationRequest } from './agent-conversation'
@@ -11,6 +11,7 @@ import { canAutoCreateTasks, isTaskCaptureRequest } from './task-capture-intent'
 
 type Ask = ReturnType<typeof createAiGeneration>['ask']
 type Send = Parameters<Ask>[0]
+type BriefConsent = { kind: 'brief', key: string, session: string, messageId?: string }
 type Dependencies = {
   log: ReturnType<typeof createAgentConversation>
   plan: ReturnType<typeof createAgentPlanController>
@@ -25,7 +26,7 @@ type Dependencies = {
 /** Explicit capture can create tasks; all other writes require bound review confirmation. */
 export function createAgentChat({ log, plan, readDocument, ask, brief, fingerprint, invalidate, connectionGuard }: Dependencies) {
   const busy = ref(false), error = ref('')
-  const consent = ref<string | null>(null)
+  const consent = ref<{ kind: 'history', key: string } | BriefConsent | null>(null)
   const readyToDisplay = ref<string | null>(null)
   const goalIds = ref<string[]>([])
   const year = ref(new Date().getFullYear())
@@ -87,7 +88,7 @@ export function createAgentChat({ log, plan, readDocument, ask, brief, fingerpri
   async function send(input: Send) {
     load()
     if (busy.value || plan.executing.value) return false
-    error.value = ''
+    error.value = ''; consent.value = null
     if (isExplicitConfirmation(input.question)) {
       if (pending.value || log.state.value.candidate) return confirm()
       if (!log.messages.value.length || log.messages.value.at(-1)?.role === 'system') {
@@ -103,7 +104,7 @@ export function createAgentChat({ log, plan, readDocument, ask, brief, fingerpri
     try {
       const key = await fingerprint(input.target)
       if (token !== epoch || session !== log.state.value.id) return false
-      if (log.needsConsent(key)) { consent.value = key; error.value = '模型或连接已变化。是否允许将当前文字历史发送给这个模型？'; return false }
+      if (log.needsConsent(key)) { consent.value = { kind: 'history', key }; error.value = '模型或连接已变化。是否允许将当前文字历史发送给这个模型？'; return false }
       consent.value = null
       const history = conversationHistory(log.messages.value)
       const previous = pending.value
@@ -161,19 +162,40 @@ export function createAgentChat({ log, plan, readDocument, ask, brief, fingerpri
       return false
     } finally { if (token === epoch) { busy.value = false; activeTurn = undefined } }
   }
-  async function generateBrief(target: AiModelTarget) {
+  function generateBrief(target: AiModelTarget) {
+    load()
+    const last = log.messages.value.at(-1)
+    return runBrief(target, isFailedBrief(last) ? last!.id : undefined)
+  }
+  function retryBrief(messageId: string, target: AiModelTarget) {
+    return runBrief(target, messageId)
+  }
+  function allowBrief(target: AiModelTarget) {
+    const approval = consent.value
+    if (approval?.kind !== 'brief') return Promise.resolve(false)
+    return runBrief(target, approval.messageId, approval)
+  }
+  function dismissConsent() { consent.value = null; error.value = '' }
+  async function runBrief(target: AiModelTarget, messageId?: string, approval?: BriefConsent) {
     load()
     if (!brief || busy.value || plan.executing.value) return false
-    busy.value = true; error.value = ''
     const token = ++epoch, session = log.state.value.id
+    dismissConsent()
+    const message = messageId === undefined ? undefined : log.messages.value.find(m => m.id === messageId)
+    if ((messageId !== undefined && !isFailedBrief(message)) || (approval && approval.session !== session)) return false
+    busy.value = true
     let turn: string | undefined
     try {
       const key = await fingerprint(target)
       if (token !== epoch || session !== log.state.value.id) return false
-      if (log.needsConsent(key)) { consent.value = key; error.value = '模型或连接已变化，请先确认是否继续使用这个模型。'; return false }
-      consent.value = null
-      turn = log.beginTurn('生成今日简报', key); activeTurn = turn
-      const outcome = await brief(target)
+      if (approval && approval.key !== key) { error.value = '模型连接已再次变化，请重新选择生成或重试简报。'; return false }
+      if (!approval && (log.needsConsent(key) || (message && message.briefTargetKey !== key))) {
+        consent.value = { kind: 'brief', key, session, messageId }
+        error.value = '模型或连接已变化，请确认是否仅用这个模型生成本次简报。'
+        return false
+      }
+      turn = log.beginBrief(key, messageId); activeTurn = turn
+      const outcome = await brief(target, connectionGuard?.(key))
       if (token !== epoch || session !== log.state.value.id) return false
       if (await fingerprint(target) !== key) throw new Error('模型连接在回复期间已变化，本次简报未采用，请重试。')
       if (token !== epoch || session !== log.state.value.id) return false
@@ -232,10 +254,11 @@ export function createAgentChat({ log, plan, readDocument, ask, brief, fingerpri
   function cancel() {
     if (plan.executing.value || confirming) return
     epoch++; invalidate?.(); busy.value = false; readyToDisplay.value = null; log.displayedRevision.value = null
+    if (consent.value) dismissConsent()
     if (activeTurn) { try { log.failTurn(activeTurn, '页面或模型已切换，请重新发送。') } catch { /* Preserve original. */ } }
     activeTurn = undefined
   }
-  function allowHistory() { if (consent.value) { log.allowTarget(consent.value); consent.value = null; error.value = '已允许。请再次发送问题。' } }
+  function allowHistory() { if (consent.value?.kind === 'history') { log.allowTarget(consent.value.key); consent.value = null; error.value = '已允许。请再次发送问题。' } }
   function adopt() {
     if (busy.value || plan.executing.value) return
     const candidate = log.state.value.candidate
@@ -264,5 +287,5 @@ export function createAgentChat({ log, plan, readDocument, ask, brief, fingerpri
     if (pending.value && readyToDisplay.value === planContentRevision(pending.value)) log.markDisplayed(pending.value)
     readyToDisplay.value = null
   }
-  return { log, plan, pending, busy, error, consent, readyToDisplay, goalIds, year, load, send, generateBrief, suggestBrief, isBriefSuggestionUsed, confirm, review, displayed, allowHistory, adopt, keep, reset, cancel }
+  return { log, plan, pending, busy, error, consent, readyToDisplay, goalIds, year, load, send, generateBrief, retryBrief, allowBrief, dismissConsent, suggestBrief, isBriefSuggestionUsed, confirm, review, displayed, allowHistory, adopt, keep, reset, cancel }
 }

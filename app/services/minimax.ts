@@ -335,11 +335,12 @@ export async function askMiniMax(
 export async function generateAiBrief(
   context: MiniMaxWorkspaceContext,
   target: AiModelTarget,
+  guard?: ConversationRequest['connectionGuard'],
 ): Promise<MiniMaxBrief> {
   if (!isMiniMaxDesktop()) throw new Error('AI 简报仅在 Windows 桌面版中可用')
   const trustedTarget = aiModelTargetSchema.parse(target)
   return miniMaxBriefSchema.parse(await invoke('ai_generate_brief', {
-    request: { context, target: trustedTarget },
+    request: { context, target: trustedTarget, ...(guard ? { connectionGuard: conversationRequestSchema.shape.connectionGuard.parse(guard) } : {}) },
   }))
 }
 

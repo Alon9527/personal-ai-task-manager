@@ -47,6 +47,7 @@ export function createWorkspaceModel(
   const lastDeleted = ref<{ kind: 'project' | 'milestone' | 'task' | 'quarter-goal', id: string, label: string } | null>(null)
   let undoDismissTimer: ReturnType<typeof setTimeout> | null = null
   let mutationTail: Promise<void> = Promise.resolve()
+  let manualTaskCreatePending = false
   let mutationFailureCount = 0
   const view = computed(() => deriveWorkspace(document.value))
   const milestones = computed(() => document.value.milestones
@@ -393,6 +394,21 @@ export function createWorkspaceModel(
     await commit(() => requireGateway().createTask(input))
   }
 
+  // Duplicate decisions use the current renderer's list. Reserve synchronously,
+  // before entering the mutation queue: a second form must recheck on retry.
+  async function createManualTask(input: CreateTaskInput) {
+    if (manualTaskCreatePending) throw new Error('另一项任务正在创建，请待保存完成后重新提交。')
+    manualTaskCreatePending = true
+    try {
+      await commit(async () => {
+        const created = await requireGateway().createTask(input)
+        // Persistence succeeded. Keep its receipt visible to duplicate checks
+        // even if the subsequent full refresh fails; never retry the write.
+        if (!document.value.tasks.some(task => task.id === created.id)) document.value.tasks.push(created)
+      })
+    } finally { manualTaskCreatePending = false }
+  }
+
   async function updateTask(id: string, patch: UpdateTaskInput) {
     await commit(() => requireGateway().updateTask(id, patch))
   }
@@ -572,6 +588,7 @@ export function createWorkspaceModel(
     restoreMilestone,
     reorderMilestones,
     createTask,
+    createManualTask,
     updateTask,
     deleteTask,
     restoreTask,

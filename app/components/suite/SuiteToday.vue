@@ -7,28 +7,24 @@ import SuiteTaskRow from './SuiteTaskRow.vue'
 import TodayOverview from '../dashboard/TodayOverview.vue'
 import UpcomingMilestones from '../dashboard/UpcomingMilestones.vue'
 import VoiceInputButton from '../workspace/VoiceInputButton.vue'
-import { filterAndSortTasks, formatAgendaDate } from '../../utils/today-view'
+import TaskDuplicateNotice from '../workspace/TaskDuplicateNotice.vue'
+import { useQuickTaskCapture } from '../../composables/useQuickTaskCapture'
+import { filterAndSortTasks, formatAgendaDate, isTodayFocusTask } from '../../utils/today-view'
 import type { TodayPriorityFilter, TodayStatusFilter, TodaySort } from '../../utils/today-view'
 const workspace=useWorkspace();const ui=useWorkspaceUi();const {now,today,refresh}=useLocalClock()
 const search=ref('');const priority=ref<TodayPriorityFilter>('all');const status=ref<TodayStatusFilter>('all');const sort=ref<TodaySort>('manual')
-const showFilters=ref(false);const view=ref<'list'|'agenda'>('list');const quickTask=ref('');const adding=ref(false);const error=ref('')
+const showFilters=ref(false);const view=ref<'list'|'agenda'>('list')
+const { title: quickTask, saving: adding, error, save: addTask, warning, openExisting } = useQuickTaskCapture(
+  () => null, () => { refresh(); return { status: 'todo', dueDate: today.value } },
+)
 const collapsed=ref({next:false,other:false,completed:true})
 const groupStorageKey='personal-ai-today-groups:v2'
 const taskFilters=computed(()=>({query:search.value,priority:priority.value,status:status.value,projectId:null}))
 const filtered=computed(()=>filterAndSortTasks(workspace.tasks.value,taskFilters.value,sort.value,workspace.projects.value))
 const filteredView=computed(()=>Boolean(search.value.trim())||priority.value!=='all'||status.value!=='all')
 const active=computed(()=>filtered.value.filter(isTaskActive))
-const focus=computed(()=>{
-  // Start from the original source so equal sort positions retain manual tie order too.
-  const candidates=sort.value==='project'
-    ? filterAndSortTasks(workspace.tasks.value,taskFilters.value,'manual').filter(isTaskActive)
-    : [...active.value]
-  const selected=candidates.filter(t=>t.isFocus||t.importance==='important'||t.status==='in_progress').sort((a,b)=>Number(b.status==='in_progress')-Number(a.status==='in_progress')).slice(0,3)
-  if(sort.value!=='project')return selected
-  const ids=new Set(selected.map(t=>t.id))
-  return active.value.filter(t=>ids.has(t.id))
-})
-const others=computed(()=>active.value.filter(t=>!focus.value.some(f=>f.id===t.id)))
+const focus=computed(()=>filtered.value.filter(isTodayFocusTask))
+const others=computed(()=>active.value.filter(task=>!task.isFocus))
 const completed=computed(()=>filtered.value.filter(isTaskCompleted))
 const cancelled=computed(()=>filtered.value.filter(t=>getTaskStatus(t)==='cancelled'))
 const sections=computed(()=>[{key:'next' as const,title:'今日重点',tasks:focus.value},{key:'other' as const,title:'其他待办',tasks:others.value},{key:'completed' as const,title:status.value==='cancelled'?'已取消':'已完成',tasks:status.value==='cancelled'?cancelled.value:completed.value}])
@@ -38,7 +34,6 @@ const project=computed(()=>workspace.projects.value.find(p=>p.name!=='收集箱'
 const progress=computed(()=>project.value?deriveProjectProgress(project.value,workspace.milestones.value,workspace.tasks.value):0)
 onMounted(()=>{if(!workspace.ready.value)void workspace.load().catch(() => { /* Recovery is shown by the layout. */ });try{const saved=JSON.parse(localStorage.getItem(groupStorageKey)??localStorage.getItem('personal-ai-today-groups:v1')??'{}');for(const key of ['next','other','completed'] as const)if(typeof saved?.[key]==='boolean')collapsed.value[key]=saved[key]}catch{/* Ignore malformed preferences, never task data. */}})
 watch(collapsed,value=>{try{localStorage.setItem(groupStorageKey,JSON.stringify(value))}catch{/* Preferences must not block task interactions. */}},{deep:true})
-async function addTask(){if(adding.value||!quickTask.value.trim())return;adding.value=true;error.value='';try{refresh();await workspace.createTask({title:quickTask.value.trim(),description:'',projectId:null,priority:null,dueDate:today.value,dueTime:null,isFocus:false,status:'todo',importance:'normal',milestoneId:null});quickTask.value=''}catch(e){error.value=e instanceof Error?e.message:typeof e==='string'?e:'添加失败，请重试'}finally{adding.value=false}}
 </script>
 <template>
 <main class="suite-page suite-today"><SuiteHeader section="Today" /><div class="suite-content">
@@ -46,7 +41,8 @@ async function addTask(){if(adding.value||!quickTask.value.trim())return;adding.
 <section class="suite-metrics"><article><strong>{{focus.length}}</strong><div><b>今日重点</b><small>聚焦关键任务</small></div></article><article><strong>{{reminders}}</strong><div><b>待提醒</b><small>近期将处理</small></div></article><article><strong>{{progress}}%</strong><div><b>项目进度</b><small>{{project?.name??'暂无项目'}}</small></div></article></section>
 <div class="today-controls"><div class="view-tabs suite-segments"><button :class="{active:view==='list'}" @click="view='list'">列表</button><button :class="{active:view==='agenda'}" @click="view='agenda'">日程</button></div><button class="suite-secondary" aria-label="筛选任务" :aria-expanded="showFilters" @click="showFilters=!showFilters">筛选任务</button><select v-model="sort" aria-label="任务排序"><option value="manual">手动排序</option><option value="project">按项目排列</option><option value="due">按截止时间</option><option value="priority">按优先级</option><option value="title">按标题</option></select></div>
 <div v-if="showFilters" class="today-controls"><input v-model="search" data-today-search aria-label="筛选关键词" placeholder="筛选任务标题或描述"><select v-model="priority" data-today-priority aria-label="优先级筛选"><option value="all">全部优先级</option><option value="high">高</option><option value="medium">中</option><option value="low">低</option><option value="none">无</option></select><select v-model="status" data-today-status aria-label="完成状态筛选"><option value="all">全部状态</option><option value="active">未完成</option><option value="completed">已完成</option><option value="cancelled">已取消</option></select><button @click="search='';priority='all';status='all'">重置</button></div>
-<form data-quick-add class="today-quick-add" @submit.prevent="addTask"><input v-model="quickTask" aria-label="快速添加任务" placeholder="记下一件待办，按 Enter 添加" :disabled="adding"><VoiceInputButton @transcript="text=>quickTask=[quickTask,text].filter(Boolean).join(' ')" /><button class="suite-primary" :disabled="adding||!quickTask.trim()">{{adding?'添加中…':'添加任务'}}</button></form><p v-if="error" role="alert">{{error}}</p>
+<form data-quick-add class="today-quick-add" @submit.prevent="addTask()"><input v-model="quickTask" aria-label="快速添加任务" placeholder="记下一件待办，按 Enter 添加" :disabled="adding"><VoiceInputButton @transcript="text=>quickTask=[quickTask,text].filter(Boolean).join(' ')" /><button class="suite-primary" :disabled="adding||!quickTask.trim()">{{adding?'添加中…':'添加任务'}}</button></form><p v-if="error" role="alert">{{error}}</p>
+<TaskDuplicateNotice v-if="warning" :task="warning" :disabled="adding" @open="openExisting" @confirm="addTask(true)" />
 <template v-if="view==='list'">
   <section v-for="section in sections" :key="section.key" :data-today-section="section.key" class="suite-section today-task-section">
     <header>
@@ -56,13 +52,13 @@ async function addTask(){if(adding.value||!quickTask.value.trim())return;adding.
     </header>
     <div :id="`today-group-${section.key}`" :hidden="collapsed[section.key]">
       <div v-if="!collapsed[section.key]" class="suite-list" :class="{'today-compact-grid':section.key!=='next'}">
-        <SuiteTaskRow v-for="task in section.tasks" :key="task.id" :task="task" :compact="section.key!=='next'" :focus="section.key==='next'" />
+        <SuiteTaskRow v-for="task in section.tasks" :key="task.id" :task="task" :compact="section.key!=='next'" :focus="section.key==='next'" :allow-focus-toggle="isTaskActive(task)" />
         <p v-if="!section.tasks.length" class="suite-empty">暂无任务。</p>
       </div>
     </div>
   </section>
 </template>
-<div v-else data-agenda-view><section v-for="group in agenda" :key="group.date" class="suite-section"><h2>{{group.label}}</h2><SuiteTaskRow v-for="task in group.tasks" :key="task.id" :task="task" class="agenda-task" /></section><p v-if="!agenda.length" class="suite-empty">没有匹配的任务。</p></div>
+<div v-else data-agenda-view><section v-for="group in agenda" :key="group.date" class="suite-section"><h2>{{group.label}}</h2><SuiteTaskRow v-for="task in group.tasks" :key="task.id" :task="task" :allow-focus-toggle="isTaskActive(task)" class="agenda-task" /></section><p v-if="!agenda.length" class="suite-empty">没有匹配的任务。</p></div>
 <TodayOverview :today="today" />
 <UpcomingMilestones v-if="!filteredView" :document="workspace.document.value" :now="now" />
 </div></main>

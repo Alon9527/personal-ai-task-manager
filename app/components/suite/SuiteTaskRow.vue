@@ -1,21 +1,35 @@
 <script setup lang="ts">
 import type { Task } from '#shared/workspace'
 import { computed, ref } from 'vue'
-const props = defineProps<{ task: Task, compact?: boolean, focus?: boolean }>()
+const props = defineProps<{ task: Task, compact?: boolean, focus?: boolean, allowFocusToggle?: boolean }>()
 const workspace = useWorkspace(); const ui = useWorkspaceUi()
 const actions = ref<HTMLDetailsElement|null>(null)
+const savingFocus = ref(false)
 const metadata = computed(() => [workspace.projects.value.find(p=>p.id===props.task.projectId)?.name, [props.task.dueDate,props.task.dueDate?props.task.dueTime:null].filter(Boolean).join(' ')].filter(Boolean).join(' · '))
 function closeActions(returnFocus=false){if(actions.value){actions.value.open=false;if(returnFocus)actions.value.querySelector('summary')?.focus()}}
+async function toggleFocus() {
+  if (!props.allowFocusToggle || savingFocus.value) return
+  savingFocus.value = true
+  closeActions(true)
+  try {
+    await workspace.updateTask(props.task.id, { isFocus: !props.task.isFocus })
+  } catch (cause) {
+    workspace.error.value = cause instanceof Error ? cause.message : '今日重点保存失败，请重试'
+  } finally {
+    savingFocus.value = false
+  }
+}
 const labels: Record<string,string> = { inbox:'收集箱',todo:'待办',in_progress:'进行中',waiting:'等待中',done:'已完成',cancelled:'已取消' }
 </script>
 <template><article class="suite-task-row" :data-task-id="task.id" :data-priority="task.priority ?? 'none'" :class="{ 'is-active': task.isFocus || task.status === 'in_progress', 'is-done': !!task.completedAt, 'is-compact':compact, 'is-focus-card':focus }" data-task-row>
   <button class="suite-check" :class="{ checked: !!task.completedAt }" :aria-label="`${task.completedAt ? '恢复' : '完成'} ${task.title}`" @click="workspace.setTaskCompleted(task.id,!task.completedAt)"><UIcon v-if="task.completedAt" name="i-lucide-check" /></button>
   <button class="suite-task-title" :title="[task.title,metadata].filter(Boolean).join('\n')" @click="ui.openEditTask(task.id)"><strong>{{ task.title }}</strong><template v-if="compact"><small v-if="metadata" :title="metadata">{{metadata}}</small></template><small v-else>{{ workspace.projects.value.find(p => p.id === task.projectId)?.name ?? '无项目' }} <span>·</span> {{ task.dueDate ?? '未安排日期' }} {{ task.dueTime }}</small></button>
   <span v-if="!compact" class="suite-status" :class="task.status">{{ labels[task.status] }}</span><span class="task-priority-label" :aria-label="`优先级：${task.priority==='high'?'高':task.priority==='medium'?'中':task.priority==='low'?'低':'无'}`">{{task.priority==='high'?'高':task.priority==='medium'?'中':task.priority==='low'?'低':'无'}}</span>
-  <details v-if="compact || focus" ref="actions" class="task-disclosure" @keydown.esc.prevent.stop="closeActions(true)" @focusout="event=>{if(!actions?.contains(event.relatedTarget as Node))closeActions()}">
+  <details v-if="compact || focus || allowFocusToggle" ref="actions" class="task-disclosure" @keydown.esc.prevent.stop="closeActions(true)" @focusout="event=>{if(!actions?.contains(event.relatedTarget as Node))closeActions()}">
     <summary :aria-label="`更多操作 ${task.title}`" title="更多操作"><UIcon name="i-lucide-ellipsis-vertical" /></summary>
     <div class="task-disclosure-actions">
       <button type="button" :aria-label="`编辑 ${task.title}`" @click="closeActions();ui.openEditTask(task.id)">编辑任务</button>
+      <button v-if="allowFocusToggle" type="button" :disabled="savingFocus" @click="toggleFocus">{{ task.isFocus ? '移出今日重点' : '设为今日重点' }}</button>
       <button type="button" data-task-delete class="danger" :aria-label="`删除 ${task.title}`" @click="closeActions();ui.askDeleteTask(task.id)">删除任务</button>
     </div>
   </details>

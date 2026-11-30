@@ -8,6 +8,7 @@ const injected = vi.hoisted(() => ({ workspace:null as ReturnType<typeof createW
 vi.mock('../../app/composables/useWorkspace', () => ({ useWorkspace:() => injected.workspace }))
 import SuiteToday from '../../app/components/suite/SuiteToday.vue'
 import SuiteTaskRow from '../../app/components/suite/SuiteTaskRow.vue'
+import WorkspaceOverlays from '../../app/components/workspace/WorkspaceOverlays.vue'
 const wrappers: Array<{unmount:()=>void}> = []
 async function mountToday() {
   const wrapper = await mountSuspended(SuiteToday)
@@ -72,6 +73,86 @@ it('does not change shared row default controls used by other pages', async () =
   const w = await mountSuspended(SuiteTaskRow,{props:{task:createDenseToday().tasks[1]!}}); wrappers.push(w)
   expect(w.find('summary').exists()).toBe(false)
   expect(w.get('[aria-label="删除 碳棉三维视频"]').exists()).toBe(true)
+})
+it('moves a task in both directions from its Today menu and retains each choice after reloading', async () => {
+  const w = await mountToday()
+  const ws = injected.workspace!
+  const task = createDenseToday().tasks[1]!
+  const row = `[data-task-id="${task.id}"]`
+  for (const [group, destination, label, checked] of [
+    ['other', 'next', '设为今日重点', true],
+    ['next', 'other', '移出今日重点', false],
+  ] as const) {
+    const source = w.get(`[data-today-section="${group}"] ${row}`)
+    await source.get('summary').trigger('click')
+    const button = source.findAll('details button').find(item => item.text() === label)
+    expect(button, label).toBeDefined()
+    await button!.trigger('click')
+    await flushPromises()
+    expect(w.find(`[data-today-section="${group}"] ${row}`).exists()).toBe(false)
+    expect(w.find(`[data-today-section="${destination}"] ${row}`).exists()).toBe(true)
+    expect(w.get('.suite-metrics strong').text()).toBe(checked ? '2' : '1')
+    await ws.load()
+    expect(ws.tasks.value.find(t => t.id === task.id)).toMatchObject({
+      isFocus: checked, status: task.status, projectId: task.projectId, priority: task.priority,
+    })
+    expect(w.find(`[data-today-section="${destination}"] ${row}`).exists()).toBe(true)
+  }
+})
+it('shows a failed focus save, retains the original group, and allows retry', async () => {
+  const w = await mountToday()
+  const overlays = await mountSuspended(WorkspaceOverlays, { global: { stubs: { teleport: true } } })
+  wrappers.push(overlays)
+  const task = createDenseToday().tasks[1]!
+  const row = `[data-task-id="${task.id}"]`
+  const source = w.get(`[data-today-section="other"] ${row}`)
+  await source.get('summary').trigger('click')
+  const button = source.findAll('details button').find(item => item.text() === '设为今日重点')
+  expect(button).toBeDefined()
+  const write = vi.spyOn(LocalWorkspaceGateway.prototype, 'updateTask').mockRejectedValueOnce(new Error('无法保存本地数据'))
+  await button!.trigger('click')
+  await flushPromises()
+  expect(overlays.get('[role="status"]').text()).toContain('无法保存本地数据')
+  expect(w.find(`[data-today-section="other"] ${row}`).exists()).toBe(true)
+  await injected.workspace!.load()
+  expect(injected.workspace!.tasks.value.find(t => t.id === task.id)?.isFocus).toBe(false)
+  write.mockRestore()
+  if (!source.get('details').element.open) await source.get('summary').trigger('click')
+  await button!.trigger('click')
+  await flushPromises()
+  expect(w.find(`[data-today-section="next"] ${row}`).exists()).toBe(true)
+})
+it('keeps focus actions out of completed rows and compact rows on other pages', async () => {
+  const w = await mountToday()
+  await w.get('[aria-label="展开已完成"]').trigger('click')
+  const otherPage = await mountSuspended(SuiteTaskRow, { props: { task: createDenseToday().tasks[1]!, compact: true } })
+  wrappers.push(otherPage)
+  for (const menu of [w.get('[data-today-section="completed"] details'), otherPage.get('details')]) {
+    expect(menu.findAll('button').map(button => button.text())).toEqual(['编辑任务', '删除任务'])
+  }
+})
+it('also toggles focus from the Today agenda, but never for completed or cancelled tasks', async () => {
+  const ws = injected.workspace!
+  const tasks = createDenseToday().tasks
+  const active = tasks[1]!, cancelled = tasks[2]!, done = tasks[24]!
+  await ws.updateTask(cancelled.id, { status: 'cancelled' })
+  const w = await mountToday()
+  await w.get('.view-tabs button:last-child').trigger('click')
+  const row = (id: string) => w.get(`[data-agenda-view] [data-task-id="${id}"]`)
+  for (const excluded of [done, cancelled]) {
+    expect(row(excluded.id).text()).not.toMatch(/设为今日重点|移出今日重点/)
+  }
+  for (const [checked, label] of [[true, '设为今日重点'], [false, '移出今日重点']] as const) {
+    expect(row(active.id).find('summary').exists()).toBe(true)
+    await row(active.id).get('summary').trigger('click')
+    const action = row(active.id).findAll('details button').find(b => b.text() === label)
+    expect(action, label).toBeDefined()
+    await action!.trigger('click')
+    await flushPromises()
+    await ws.load()
+    expect(ws.tasks.value.find(t => t.id === active.id)?.isFocus).toBe(checked)
+    expect(w.get('.suite-metrics strong').text()).toBe(checked ? '2' : '1')
+  }
 })
 it('migrates valid legacy choices without sharing future writes with the old page', async () => {
   localStorage.setItem('personal-ai-today-groups:v1',JSON.stringify({next:true,other:false,completed:false}))
@@ -148,26 +229,37 @@ it('responds to project renames, additions and sidebar order changes without bui
   expect(injected.workspace!.projects.value.map(p => p.id)).toEqual([newProject.id, first.id, second.id])
 })
 
-it('does not replace the manual focus shortlist when project sorting moves a fourth candidate first', async () => {
+it('shows every checked active task in the selected sort order, even beyond three', async () => {
   const { document } = loadProjectSortFixture()
   for (const index of [1, 2, 4]) injected.workspace!.document.value.tasks[index]!.isFocus = true
   const w = await mountToday()
-  const focusIds = () => w.findAll('[data-today-section="next"] [data-task-row]').map(row => row.attributes('data-task-id')).sort()
-  expect(focusIds()).toEqual([0, 1, 2].map(i => document.tasks[i]!.id).sort())
-  expect(w.find('option[value="project"]').exists()).toBe(true)
+  const focusIds = () => w.findAll('[data-today-section="next"] [data-task-row]').map(row => row.attributes('data-task-id'))
+  expect(focusIds()).toEqual([0, 1, 2, 4].map(i => document.tasks[i]!.id))
   await w.get('[aria-label="任务排序"]').setValue('project')
-  expect(focusIds()).toEqual([0, 1, 2].map(i => document.tasks[i]!.id).sort())
-  expect(w.findAll('[data-today-section="other"] [data-task-row]')).toHaveLength(21)
+  expect(focusIds()).toEqual([1, 4, 2, 0].map(i => document.tasks[i]!.id))
+  expect(w.findAll('[data-today-section="other"] [data-task-row]')).toHaveLength(20)
+  expect(w.get('.suite-metrics strong').text()).toBe('4')
 })
 
-it('preserves the manual third focus candidate when another project has the same sort position', async () => {
-  const { document } = loadProjectSortFixture()
-  for (const index of [1, 2, 4]) injected.workspace!.document.value.tasks[index]!.isFocus = true
-  injected.workspace!.document.value.tasks[4]!.sortOrder = 2
+it('returns an unchecked task to other only after saving, without promoting other tasks', async () => {
+  const ws = injected.workspace!
+  const [first, second] = createDenseToday().tasks
+  await ws.updateTask(first!.id, { importance: 'important', status: 'waiting' })
+  await ws.updateTask(second!.id, { status: 'in_progress' })
   const w = await mountToday()
-  const focusIds = () => w.findAll('[data-today-section="next"] [data-task-row]').map(row => row.attributes('data-task-id')).sort()
-  const expected = [0, 1, 2].map(i => document.tasks[i]!.id).sort()
-  expect(focusIds()).toEqual(expected)
-  await w.get('[aria-label="任务排序"]').setValue('project')
-  expect(focusIds()).toEqual(expected)
+  const overlays = await mountSuspended(WorkspaceOverlays, { global: { stubs: { teleport: true } } })
+  wrappers.push(overlays)
+  const row = `[data-task-id="${first!.id}"]`
+  await w.get(`[data-today-section="next"] ${row} .suite-task-title`).trigger('click')
+  await overlays.get('input[name="isFocus"]').setValue(false)
+  expect(w.find(`[data-today-section="next"] ${row}`).exists()).toBe(true)
+  await overlays.get('.task-editor form').trigger('submit')
+  await flushPromises()
+  expect(overlays.find('.task-editor').exists()).toBe(false)
+  expect(w.find(`[data-today-section="other"] ${row}`).exists()).toBe(true)
+  expect(w.findAll('[data-today-section="next"] [data-task-row]')).toHaveLength(0)
+  expect(w.get('.suite-metrics strong').text()).toBe('0')
+  await ws.load()
+  expect(ws.tasks.value.find(task => task.id === first!.id)).toMatchObject({ isFocus: false, importance: 'important', status: 'waiting' })
+  expect(w.find(`[data-today-section="other"] ${row}`).exists()).toBe(true)
 })

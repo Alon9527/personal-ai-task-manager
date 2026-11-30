@@ -26,6 +26,10 @@ export type TodayLanes = {
   completedTasks: Task[]
 }
 
+export function isTodayFocusTask(task: Task): boolean {
+  return task.isFocus && isTaskActive(task)
+}
+
 export function deriveTodayLanes(tasks: Task[], now = new Date()): TodayLanes {
   const today = getTodayDateInput(now)
   const active = tasks.filter(isTaskActive)

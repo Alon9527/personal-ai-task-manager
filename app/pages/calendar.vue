@@ -33,7 +33,7 @@ function create(day?: string, hour = '09:00') { if(busy.value || workspace.updat
 async function save(input: CreateTaskInput) {
   if (busy.value) return; busy.value=true; error.value=''
   if (workspace.updateLocked?.value) { error.value='正在准备更新，请等待更新完成后再保存。'; busy.value=false; return }
-  try { if (selected.value) await workspace.updateTask(selected.value.id,input); else await workspace.createTask(input); creating.value=false; selectedId.value=null }
+  try { if (selected.value) await workspace.updateTask(selected.value.id,input); else await workspace.createManualTask(input); creating.value=false; selectedId.value=null }
   catch (e) { error.value=e instanceof Error?e.message:'保存失败，请重试' } finally { busy.value=false }
 }
 function color(task: Task) { return workspace.projects.value.find(p=>p.id===task.projectId)?.color ?? '#805cff' }
@@ -50,7 +50,7 @@ function color(task: Task) { return workspace.projects.value.find(p=>p.id===task
 </div></div></div></div><p class="suite-hint">双击空白时段添加任务；未安排日期的任务请在列表中查看。</p></section>
 <section v-else-if="view==='list'" class="suite-list compact-calendar-list"><div class="compact-calendar-grid"><SuiteTaskRow v-for="task in tasks" :key="task.id" :task="task" compact /></div><p v-if="!tasks.length" class="suite-empty">暂无符合条件的任务</p></section>
 <section v-else class="suite-kanban"><div v-for="column in columns" :key="column.id" :class="column.id"><header>{{ column.label }}</header><button v-for="task in workspace.tasks.value.filter(t=>column.id==='todo'?['todo','inbox'].includes(t.status):t.status===column.id)" :key="task.id" @click="choose(task)"><strong>{{ task.title }}</strong><small>{{ task.dueDate ?? '未安排日期' }}</small></button></div></section>
-<aside v-if="selected || creating" class="suite-task-detail"><p v-if="error" role="alert">{{ error }}</p><TaskEditorDialog :key="selected?.id ?? `${defaultDate}-${defaultTime}`" :open="true" embedded :task="selected" :saving="busy || workspace.updateLocked?.value" :projects="workspace.projects.value" :milestones="workspace.milestones.value" :default-date="defaultDate" :default-time="defaultTime" :attachments-enabled="workspace.backendMode.value!=='supabase'" @save="save" @delete="ui.askDeleteTask" @close="selectedId=null;creating=false" /><p v-if="busy">正在保存…</p></aside>
+<aside v-if="selected || creating" class="suite-task-detail"><p v-if="error" role="alert">{{ error }}</p><TaskEditorDialog :key="selected?.id ?? `${defaultDate}-${defaultTime}`" :open="true" embedded :task="selected" :tasks="workspace.ready.value ? workspace.tasks.value : null" :saving="busy || workspace.updateLocked?.value" :projects="workspace.projects.value" :milestones="workspace.milestones.value" :default-date="defaultDate" :default-time="defaultTime" :attachments-enabled="workspace.backendMode.value!=='supabase'" @save="save" @open-existing="choose" @delete="ui.askDeleteTask" @close="selectedId=null;creating=false" /><p v-if="busy">正在保存…</p></aside>
 </div></div></main></template>
 <style scoped>
 .compact-calendar-list{container-type:inline-size;min-width:0}.compact-calendar-grid{display:grid;grid-template-columns:1fr;gap:5px 10px;align-content:start}

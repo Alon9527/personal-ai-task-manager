@@ -27,8 +27,13 @@ const messageSchema = z.object({
   imageCount: z.number().int().min(0).max(4).optional(),
   plan: agentPlanDraftSchema.optional(), planLabels: z.array(z.string().max(1500)).max(30).optional(), receiptPlanId: z.string().uuid().optional(),
   brief: briefDisplaySchema.optional(),
+  // Only the read-only brief command sets this mark. Untagged older turns must never be inferred from their text.
+  briefTargetKey: z.string().min(1).max(4000).optional(),
 }).strict()
 export type ConversationMessage = z.infer<typeof messageSchema>
+export function isFailedBrief(message?: ConversationMessage): boolean {
+  return message?.role === 'user' && message.status === 'failed' && Boolean(message.briefTargetKey)
+}
 const stateSchema = z.object({
   version: z.literal(1), id: z.string().uuid(), targetKey: z.string().max(4000).nullable(),
   messages: z.array(messageSchema).max(500), activePlanId: z.string().uuid().nullable(),
@@ -85,10 +90,10 @@ export function createAgentConversation(disk?: Disk) {
       state.value.messages = state.value.messages.map(m => m.status === 'pending' ? { ...m, status: 'failed', error: '上次请求已中断，可以重试。' } : m)
     } catch { corrupt = true; error.value = '本机聊天记录损坏或无法读取，原记录未覆盖。' }
   }
-  function append(role: ConversationMessage['role'], text: string, status: ConversationMessage['status'] = 'ready', imageCount = 0) {
+  function append(role: ConversationMessage['role'], text: string, status: ConversationMessage['status'] = 'ready', imageCount = 0, briefTargetKey?: string) {
     load()
     if (state.value.messages.length >= 500) throw new Error('聊天记录达到 500 条上限，请先开启新对话。')
-    const message = messageSchema.parse({ id: crypto.randomUUID(), role, text, status, at: new Date().toISOString(), imageCount })
+    const message = messageSchema.parse({ id: crypto.randomUUID(), role, text, status, at: new Date().toISOString(), imageCount, briefTargetKey })
     save({ ...state.value, messages: [...state.value.messages, message] })
     return message.id
   }
@@ -100,11 +105,21 @@ export function createAgentConversation(disk?: Disk) {
     assertRoom()
     if (state.value.targetKey !== target) allowTarget(target)
     const last = state.value.messages.at(-1)
-    if (last?.role === 'user' && last.status === 'failed' && last.text === text) {
+    if (last?.role === 'user' && last.status === 'failed' && !last.briefTargetKey && last.text === text) {
       save({ ...state.value, messages: state.value.messages.map(m => m.id === last.id ? { ...m, status: 'pending', error: undefined, imageCount } : m) })
       return last.id
     }
     return append('user', text, 'pending', imageCount)
+  }
+  function beginBrief(target: string, retryId?: string) {
+    load(); assertRoom()
+    if (retryId !== undefined) {
+      if (!isFailedBrief(state.value.messages.find(m => m.id === retryId))) throw new Error('这条简报已处理，无需重试。')
+      save({ ...state.value, messages: state.value.messages.map(m => m.id === retryId ? { ...m, status: 'pending', error: undefined, briefTargetKey: target } : m) })
+      return retryId
+    }
+    if (!state.value.messages.length) allowTarget(target)
+    return append('user', '生成今日简报', 'pending', 0, target)
   }
   function assertRoom() {
     // Reserve both a user message and a maximum-sized response, not just the
@@ -116,7 +131,11 @@ export function createAgentConversation(disk?: Disk) {
   }
   function finishTurn(id: string, text: string, metadata: { model?: string, sourceCount?: number, tokens?: number, plan?: AgentPlanDraftV1, planLabels?: string[], brief?: z.infer<typeof briefDisplaySchema> } = {}) {
     const assistant = messageSchema.parse({ id: crypto.randomUUID(), role: 'assistant', text, status: 'ready', at: new Date().toISOString(), ...metadata })
-    save({ ...state.value, messages: [...state.value.messages.map(m => m.id === id ? { ...m, status: 'ready' as const, error: undefined } : m), assistant] })
+    const messages = state.value.messages.map(m => m.id === id ? { ...m, status: 'ready' as const, error: undefined } : m)
+    const index = messages.findIndex(m => m.id === id && m.briefTargetKey)
+    if (index !== -1) messages.splice(index + 1, 0, assistant)
+    else messages.push(assistant)
+    save({ ...state.value, messages })
   }
   function receipt(planId: string, text: string) {
     load()
@@ -146,5 +165,5 @@ export function createAgentConversation(disk?: Disk) {
     }
     state.value = next; corrupt = false; error.value = ''; displayedRevision.value = null
   }
-  return { state, messages: computed(() => state.value.messages), error, displayedRevision, load, append, beginTurn, finishTurn, failTurn, receipt, needsConsent, allowTarget, associate, propose, keepOriginal, markDisplayed, canConfirm, assertRoom, reset }
+  return { state, messages: computed(() => state.value.messages), error, displayedRevision, load, append, beginTurn, beginBrief, finishTurn, failTurn, receipt, needsConsent, allowTarget, associate, propose, keepOriginal, markDisplayed, canConfirm, assertRoom, reset }
 }

@@ -131,6 +131,39 @@ describe('shared Agent chat', () => {
     await s.chat.generateBrief({kind:'minimax',modelId:'MiniMax-M2.7'})
     expect(s.brief).not.toHaveBeenCalled(); expect(s.chat.consent.value).toBeTruthy()
   })
+  it('binds one-shot consent to one failed brief, current session and connection', async () => {
+    const s=setup(), next={kind:'minimax' as const,modelId:'MiniMax-M2.7' as const}
+    s.brief.mockRejectedValueOnce(new Error('offline'))
+    await s.chat.generateBrief(target)
+    const message=s.log.messages.value[0]!
+    expect(message.briefTargetKey).toBe(JSON.stringify(target))
+    await s.chat.retryBrief(message.id,next)
+    s.chat.cancel()
+    expect(await s.chat.allowBrief(next)).toBe(false)
+    await s.chat.retryBrief(message.id,next)
+    s.fingerprint.mockResolvedValueOnce('a different connection')
+    expect(await s.chat.allowBrief(next)).toBe(false)
+    expect(s.chat.consent.value).toBeNull();expect(s.brief).toHaveBeenCalledOnce()
+    await s.chat.retryBrief(message.id,next)
+    s.chat.reset(true)
+    expect(await s.chat.allowBrief(next)).toBe(false);expect(s.log.messages.value).toHaveLength(0)
+    expect(s.brief).toHaveBeenCalledOnce()
+  })
+  it('serializes double approval and cannot retry a normal or already-handled turn', async () => {
+    const s=setup(), next={kind:'minimax' as const,modelId:'MiniMax-M2.7' as const}
+    s.ask.mockRejectedValueOnce(new Error('offline'))
+    await s.chat.send({question:'生成今日简报',target})
+    expect(await s.chat.retryBrief(s.log.messages.value[0]!.id,target)).toBe(false)
+    s.brief.mockRejectedValueOnce(new Error('offline'))
+    await s.chat.generateBrief(target)
+    const message=s.log.messages.value[1]!
+    await s.chat.retryBrief(message.id,next)
+    const first=s.chat.allowBrief(next)
+    expect(await s.chat.allowBrief(next)).toBe(false);expect(await first).toBe(true)
+    expect(await s.chat.retryBrief(message.id,next)).toBe(false)
+    expect(s.brief).toHaveBeenCalledTimes(2);expect(s.ask).toHaveBeenCalledOnce()
+    expect(s.replace).not.toHaveBeenCalled();expect(s.plan.draft.value).toBeNull()
+  })
   it('binds confirmation to a rendered proposal and executes locally exactly once', async () => {
     const s = setup()
     await s.chat.send({ question: '改第四季度目标名', target })

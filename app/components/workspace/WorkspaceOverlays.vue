@@ -56,7 +56,7 @@ async function saveTask(input: CreateTaskInput) {
   const taskId = selectedTask.value?.id
   try {
     if (taskId) await workspace.updateTask(taskId, input)
-    else await workspace.createTask(input)
+    else await workspace.createManualTask(input)
     // A slow save must not close a different editor opened in the meantime.
     if (ui.taskEditor.value === session) ui.closeTaskEditor()
   } catch (cause) {
@@ -100,6 +100,7 @@ async function confirmDelete() {
   <TaskEditorDialog
     :open="ui.taskEditor.value.open"
     :task="selectedTask"
+    :tasks="workspace.ready.value ? workspace.tasks.value : null"
     :projects="workspace.projects.value"
     :milestones="workspace.milestones.value"
     :default-project-id="ui.taskEditor.value.defaultProjectId"
@@ -108,6 +109,7 @@ async function confirmDelete() {
     :save-error="taskSaveError"
     :editor-session="ui.taskEditor.value"
     @save="saveTask"
+    @open-existing="task => ui.openEditTask(task.id)"
     @delete="ui.askDeleteTask"
     @close="!taskSaving && ui.closeTaskEditor()"
   />
